@@ -1,7 +1,7 @@
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const Profiles = require("../models/userModel");
-const sendEmail = require("../routes/utils/email");
+const sendEmail = require("../utils/email");
 
 const signToken = (id) =>
   jwt.sign({ id }, process.env.JWT_SECRET, {
@@ -51,56 +51,82 @@ exports.login = async (req, res) => {
   }
 };
 
-// FORGOT PASSWORD
+// Forgot Password 
 exports.forgotPassword = async (req, res) => {
-  try {
-    const user = await Profiles.findOne({ email: req.body.email });
-    if (!user) return res.status(404).json({ message: "No user with that email" });
-
-    // Generate reset token
-    const resetToken = Profiles.createPasswordResetToken();
-    await user.save({ validateBeforeSave: false });
-
-    // Send reset link via email
-    const resetURL = `${req.protocol}://${req.get("host")}/api/v1/auth/resetPassword/${resetToken}`;
-
-    const message = `Forgot password? Submit a PATCH request with your new password & confirm password to: ${resetURL}`;
-
-    await sendEmail({
-      email: user.email,
-      subject: "Your password reset token (valid for 10 min)",
-      message,
-    });
-
-    res.status(200).json({ status: "success", message: "Token sent to email!" });
-  } catch (err) {
-    res.status(500).json({ status: "error", message: err.message });
-  }
-};
-
+    try {
+      const { email } = req.body;
+  
+      // 1) Check if user exists
+      const user = await Profiles.findOne({ email });
+      if (!user) {
+        return res.status(404).json({ status: "fail", message: "User not found" });
+      }
+  
+      // 2) Generate the reset token
+      const resetToken = user.createPasswordResetToken(); // Call on the user instance
+      await user.save({ validateBeforeSave: false });
+  
+      // 3) Send reset link via email
+      const resetURL = `${req.protocol}://${req.get("host")}/api/v1/auth/resetPassword/${resetToken}`;
+  
+      const message = `Forgot password? Submit a PATCH request with your new password and passwordConfirm to: ${resetURL}\nIf you didn’t request this, please ignore.`;
+  
+      await sendEmail({
+        email: user.email,
+        subject: "Your password reset token (valid for 10 min)",
+        message,
+      });
+  
+      res.status(200).json({
+        status: "success",
+        message: "Token sent to email!",
+      });
+    } catch (err) {
+      console.error(err);
+      res.status(500).json({ status: "error", message: err.message });
+    }
+  };
+  
 // RESET PASSWORD
 exports.resetPassword = async (req, res) => {
-  try {
-    const hashedToken = crypto
-      .createHash("sha256")
-      .update(req.params.token)
-      .digest("hex");
-
-    const user = await Profiles.findOne({
-      passwordResetToken: hashedToken,
-      passwordResetExpires: { $gt: Date.now() },
-    });
-
-    if (!user) return res.status(400).json({ message: "Token invalid or expired" });
-
-    user.password = req.body.password;
-    user.passwordConfirm = req.body.passwordConfirm;
-    user.passwordResetToken = undefined;
-    user.passwordResetExpires = undefined;
-    await user.save();
-
-    createSendToken(user, 200, res);
-  } catch (err) {
-    res.status(500).json({ status: "error", message: err.message });
-  }
-};
+    try {
+      // 1) Hash the token
+      const hashedToken = crypto
+        .createHash("sha256")
+        .update(req.params.token)
+        .digest("hex");
+  
+      // 2) Find user with matching token and valid expiry
+      const user = await Profiles.findOne({
+        passwordResetToken: hashedToken,
+        passwordResetExpires: { $gt: Date.now() },
+      });
+  
+      if (!user) {
+        return res.status(400).json({
+          status: "fail",
+          message: "Token is invalid or has expired",
+        });
+      }
+  
+      // 3) Update the password
+      user.password = req.body.password;
+      user.passwordConfirm = req.body.passwordConfirm;
+      user.passwordResetToken = undefined;
+      user.passwordResetExpires = undefined;
+  
+      // 4) Save user (pre-save hook will hash password)
+      await user.save();
+  
+      res.status(200).json({
+        status: "success",
+        message: "Password has been reset successfully!",
+      });
+    } catch (err) {
+      console.error(err);
+      res.status(500).json({
+        status: "error",
+        message: err.message,
+      });
+    }
+  };
